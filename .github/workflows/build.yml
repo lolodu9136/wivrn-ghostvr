@@ -1,0 +1,166 @@
+name: WiVRn Windows pour Ghost VR
+
+# Compile bloonkyyrr/WiVRn-Windows avec le protocole de WiVRn v26.9 (celui de Ghost VR).
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BUILD_TYPE: RelWithDebInfo
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        repository: bloonkyyrr/WiVRn-Windows
+        ref: bee62ed69956b56446861936dab11e599126f87e
+        fetch-depth: 0
+
+    - name: Use the WiVRn v26.9 protocol
+      shell: python
+      run: |
+        import re
+        GONE = """LEFT_SYSTEM_TOUCH LEFT_BUMPER_CLICK LEFT_BUMPER_TOUCH LEFT_SQUEEZE_TOUCH
+        VIEW_CLICK VIEW_TOUCH DPAD_UP_CLICK DPAD_UP_TOUCH DPAD_LEFT_CLICK DPAD_LEFT_TOUCH
+        RIGHT_X_CLICK RIGHT_X_TOUCH RIGHT_Y_CLICK RIGHT_Y_TOUCH RIGHT_SYSTEM_TOUCH
+        RIGHT_MENU_CLICK RIGHT_MENU_TOUCH RIGHT_BUMPER_CLICK RIGHT_BUMPER_TOUCH
+        RIGHT_SQUEEZE_TOUCH""".split()
+        RENAME = {"LEFT_X_CLICK": "X_CLICK", "LEFT_X_TOUCH": "X_TOUCH",
+                  "LEFT_Y_CLICK": "Y_CLICK", "LEFT_Y_TOUCH": "Y_TOUCH",
+                  "LEFT_MENU_CLICK": "MENU_CLICK", "RIGHT_SYSTEM_CLICK": "SYSTEM_CLICK"}
+
+        def edit(path, rules):
+            text = open(path, encoding="utf-8").read()
+            for pattern, new in rules:
+                text, count = re.subn(pattern, new, text, flags=re.M)
+                if count != 1:
+                    raise SystemExit(f"{path}: {pattern!r} found {count} times")
+            open(path, "w", encoding="utf-8").write(text)
+
+        edit("common/wivrn_packets.h",
+             [(rf"^\t{n},.*\n", "") for n in GONE]
+             + [(rf"^\t{a},", f"\t{b},") for a, b in RENAME.items()]
+             + [(r"^\tvalve_frame_controller_valve,\n", "")])
+        edit("server/driver/wivrn_controller.cpp",
+             [(rf"^\t\tcase device_id::{n}:\n\t\t\treturn .*\n", "") for n in GONE]
+             + [(rf"device_id::{a}\b", f"device_id::{b}") for a, b in RENAME.items()])
+        edit("server/driver/wivrn_session.cpp",
+             [(r"^\t\tcase interaction_profile::valve_frame_controller_valve:\n\t\t\treturn .*\n", "")])
+        # The build stops here if the protocol is not the one of WiVRn v26.9
+        edit("common/protocol_version.h",
+             [(r"^\} // namespace wivrn", 'static_assert(protocol_version == 0xfc26e619b7ab80f8ull, "not the WiVRn v26.9 protocol");\n} // namespace wivrn')])
+        print("Protocol set to WiVRn v26.9")
+
+    # The `windows` preset targets the Visual Studio 2022 generator. Pick the generator
+    # of the Visual Studio installation that is actually installed so the job keeps
+    # working on newer runners (VS 2026) as well.
+    - name: Select Visual Studio generator
+      id: vs
+      shell: pwsh
+      run: |
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        if (-not (Test-Path $vswhere)) { throw 'vswhere.exe not found' }
+        $version = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion) | Select-Object -First 1
+        if (-not $version) { throw 'No Visual Studio installation with the C++ toolset found' }
+        $major = [int]($version.Split('.')[0])
+        $generator = switch ($major) {
+          17 { 'Visual Studio 17 2022' }
+          18 { 'Visual Studio 18 2026' }
+          default { throw "Unsupported Visual Studio version $version" }
+        }
+        Write-Host "Visual Studio $version -> $generator"
+        "generator=$generator" >> $env:GITHUB_OUTPUT
+
+    - name: Install Vulkan SDK
+      uses: humbletim/install-vulkan-sdk@v1.2
+      with:
+        version: 1.4.304.0
+        cache: true
+
+    # Monado and WiVRn compile GLSL at build time and need glslangValidator, which
+    # ships with the Vulkan SDK.
+    - name: Add Vulkan SDK tools to PATH
+      shell: pwsh
+      run: |
+        $bin = Join-Path $env:VULKAN_SDK 'Bin'
+        if (-not (Test-Path (Join-Path $bin 'glslangValidator.exe'))) {
+          throw "glslangValidator.exe not found in $bin"
+        }
+        $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+    - uses: actions/cache@v5
+      with:
+        key: windows-deps-vs-${{ hashFiles('CMakeLists.txt', 'vcpkg.json', 'monado-rev', 'patches/**') }}
+        # Only the downloaded archives are cached: the source trees carry applied
+        # patches, so restoring them would re-run the patch step on a patched tree.
+        path: |
+          ${{github.workspace}}/build-windows/_deps/*-subbuild/*-populate-prefix/src/*.tar.*
+          ${{github.workspace}}/build-windows/_deps/*-subbuild/*-populate-prefix/src/*.zip
+        restore-keys: windows-deps-vs-
+
+    - uses: actions/cache@v5
+      with:
+        key: vcpkg-binary-${{ hashFiles('vcpkg.json') }}
+        path: ${{github.workspace}}/vcpkg-cache
+        restore-keys: vcpkg-binary-
+
+    - name: Configure
+      shell: pwsh
+      run: |
+        # The MSVC environment exports VCPKG_ROOT pointing at the vcpkg bundled
+        # with Visual Studio. That copy has no git metadata, so it rejects the
+        # manifest with "requires a manifest with a specified baseline". Prefer
+        # the runner's own vcpkg checkout, which is a full git clone.
+        if ($env:VCPKG_INSTALLATION_ROOT) {
+          $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
+        } elseif (-not $env:VCPKG_ROOT) {
+          throw 'Set VCPKG_ROOT to a vcpkg checkout'
+        }
+        $env:VCPKG_BINARY_SOURCES = "clear;files,$env:GITHUB_WORKSPACE/vcpkg-cache,readwrite"
+        "VCPKG_ROOT=$env:VCPKG_ROOT" >> $env:GITHUB_ENV
+        "VCPKG_BINARY_SOURCES=$env:VCPKG_BINARY_SOURCES" >> $env:GITHUB_ENV
+
+        $preset = 'windows'
+        if ($preset -eq 'windows') {
+          cmake --preset $preset -G '${{ steps.vs.outputs.generator }}'
+        } else {
+          cmake --preset $preset
+        }
+        exit $LASTEXITCODE
+
+    - name: Build
+      run: cmake --build --preset windows
+
+    - name: Stage install
+      run: cmake --install build-windows --config ${{ env.BUILD_TYPE }} --prefix stage-vs
+
+    - name: Upload server
+      uses: actions/upload-artifact@v7
+      with:
+        name: wivrn-server-windows-vs
+        path: stage-vs/*
+        retention-days: 30
+
+    - name: Ensure NSIS
+      shell: pwsh
+      run: |
+        $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+        if (-not (Test-Path $makensis)) {
+          choco install nsis --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to install NSIS' }
+        }
+
+    - name: Package
+      run: cpack --preset windows
+
+    - name: Upload installer
+      uses: actions/upload-artifact@v7
+      with:
+        name: wivrn-installer-windows
+        path: build-windows/package/*.exe
+        retention-days: 30
