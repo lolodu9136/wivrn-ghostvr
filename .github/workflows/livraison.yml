@@ -1,0 +1,22 @@
+name: Livraison (brouillon)
+
+# Copie l'installateur deja compile dans une version en brouillon (non publique).
+on:
+  push:
+    paths: ['.github/workflows/livraison.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  brouillon:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+    - run: gh run download 53153618228 --name wivrn-installer-windows --dir out
+    - run: ls -l out && sha256sum out/*
+    - run: gh release create ghostvr-test --draft --title "WiVRn Windows pour Ghost VR (test)" --notes "Essai, non verifie sur console." out/*.exe

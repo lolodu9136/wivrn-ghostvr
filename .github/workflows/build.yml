@@ -2,7 +2,6 @@ name: WiVRn Windows pour Ghost VR
 
 # Compile bloonkyyrr/WiVRn-Windows avec le protocole de WiVRn v26.9 (celui de Ghost VR).
 on:
-  push:
   workflow_dispatch:
 
 permissions:
