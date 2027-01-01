@@ -215,7 +215,7 @@ jobs:
 
         $preset = 'windows'
         if ($preset -eq 'windows') {
-          cmake --preset $preset -G '${{ steps.vs.outputs.generator }}' -DGIT_DESC=v26.9-ghostvr-3
+          cmake --preset $preset -G '${{ steps.vs.outputs.generator }}' '-DGIT_DESC=v26.9-ghostvr-3'
         } else {
           cmake --preset $preset
         }
