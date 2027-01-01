@@ -127,6 +127,19 @@ jobs:
         # connection here destroyed it before that thread could take it.
         edit("server/main.cpp",
              [(r"^(\t+)connection\.reset\(\);", r"\1if (platform::can_fork())\n\1\tconnection.reset();")])
+        # A send that fails because the headset just left must not unwind the VR server
+        # thread: the session would leak and keep the port bound. The network thread
+        # reads net_exception and handles the disconnection.
+        path = "server/driver/wivrn_session.h"
+        text = open(path, encoding="utf-8").read()
+        text, count = re.subn(r"(\*net_exception\.lock\(\) = std::current_exception\(\);\n)\t\t\tthrow;\n", r"\1", text)
+        if count != 2:
+            raise SystemExit(f"{path}: rethrow found {count} times")
+        open(path, "w", encoding="utf-8").write(text)
+        # If the VR thread still fails, leave with code 4: the launcher starts a clean server.
+        edit("server/main.cpp",
+             [(r"^(\t+)std::cerr << e\.what\(\) << std::endl;\n\t+return EXIT_FAILURE;",
+               r"\1std::cerr << e.what() << std::endl;\n\1if (not platform::can_fork())\n\1\tstd::_Exit(4);\n\1return EXIT_FAILURE;")])
         with open("server/main_platform_windows.cpp", "a", encoding="utf-8") as f:
             f.write(CRASH_HANDLER)
         print("Windows connection fix applied")
@@ -202,7 +215,7 @@ jobs:
 
         $preset = 'windows'
         if ($preset -eq 'windows') {
-          cmake --preset $preset -G '${{ steps.vs.outputs.generator }}'
+          cmake --preset $preset -G '${{ steps.vs.outputs.generator }}' -DGIT_DESC=v26.9-ghostvr-3
         } else {
           cmake --preset $preset
         }
